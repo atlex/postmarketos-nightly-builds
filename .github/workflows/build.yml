@@ -1,9 +1,8 @@
 name: Build images
 on:
-  push:
   workflow_dispatch:
-  schedule:
-    - cron: '0 0 * * 5' # Run every friday at midnight
+  push:
+    branches: [main]
 
 env:
   KERNEL_BRANCH: 6.12.1
@@ -83,7 +82,7 @@ jobs:
 
           # for case with split, the result file is xiaomi-root.img
           cp /tmp/postmarketOS-export/*miatoll-*.img out/ || true
-          
+
           #sed -i 's/tianma/huaxing/g' ~/.config/pmbootstrap_v3.cfg
           #pmbootstrap export
           #cp /tmp/postmarketOS-export/boot.img out/boot-xiaomi-huaxing-miatoll.img
