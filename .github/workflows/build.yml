@@ -1,4 +1,5 @@
 name: Build images
+
 on:
   workflow_dispatch:
   push:
@@ -6,6 +7,7 @@ on:
 
 env:
   KERNEL_BRANCH: 6.12.1
+  SAFE_KERNEL_BRANCH: 6.12.1
 
 jobs:
   build-image:
@@ -14,84 +16,176 @@ jobs:
         version: ["default"]
 
     runs-on: ubuntu-latest
+
     steps:
       - name: Check out build configurations
         uses: actions/checkout@v4
 
       - name: Substitute placeholders in configs
+        shell: bash
         run: |
-          find . -type f -name "*.cfg" -exec sed -i "s|HOME|$(echo $HOME)|;s|NPROC|$(nproc)|" {} +
+          set -euxo pipefail
+          find . -type f -name "*.cfg" -exec sed -i "s|HOME|$HOME|g;s|NPROC|$(nproc)|g" {} +
 
       - name: Install pmbootstrap from git
+        shell: bash
         run: |
+          set -euxo pipefail
+
           git clone --depth=1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git
-          mkdir -p ~/.local/bin
-          ln -s "$PWD/pmbootstrap/pmbootstrap.py" ~/.local/bin/pmbootstrap
+
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$PWD/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+
           pmbootstrap --version
 
       - name: Set up pmaports
+        shell: bash
         run: |
-          echo -e '\n\nedge\nfairphone\nfp4\n\n\nphosh\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | pmbootstrap init || true
-          cd ~/.local/var/pmbootstrap/cache_git/pmaports
-          git remote add 99degree https://github.com/99degree/pmaports.git
-          DEFAULT_BRANCH=$(git remote show sm7125 | awk '/HEAD branch/ {print $NF}')
-          git fetch 99degree $DEFAULT_BRANCH
-          #git reset --hard 99degree/$DEFAULT_BRANCH
+          set -euxo pipefail
+
+          printf '\n\nedge\nfairphone\nfp4\n\n\nphosh\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n' | pmbootstrap init || true
+
+          cd "$HOME/.local/var/pmbootstrap/cache_git/pmaports"
+
+          if git remote get-url 99degree >/dev/null 2>&1; then
+            git remote set-url 99degree https://github.com/99degree/pmaports.git
+          else
+            git remote add 99degree https://github.com/99degree/pmaports.git
+          fi
+
+          git fetch --depth=1 99degree next:refs/remotes/99degree/next
           git checkout 99degree/next -- main/adbd-linux
 
       - name: Check kernel branch
         if: matrix.version == 'default'
+        shell: bash
         run: |
-          DEFAULT_BRANCH=$(curl -s  https://api.github.com/repos/sm7125-mainline/linux | jq -r '.default_branch')
+          set -euxo pipefail
+
+          DEFAULT_BRANCH="$(curl -fsSL https://api.github.com/repos/sm7125-mainline/linux | jq -r '.default_branch')"
+
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$DEFAULT_BRANCH" = "null" ]; then
+            echo "Could not determine default kernel branch"
+            exit 1
+          fi
+
           echo "Default branch is $DEFAULT_BRANCH"
-          echo "KERNEL_BRANCH=$DEFAULT_BRANCH" >> $GITHUB_ENV
+
+          echo "KERNEL_BRANCH=$DEFAULT_BRANCH" >> "$GITHUB_ENV"
+
+          SAFE_BRANCH="${DEFAULT_BRANCH//\//-}"
+          echo "SAFE_KERNEL_BRANCH=$SAFE_BRANCH" >> "$GITHUB_ENV"
 
       - name: Clone kernel sources
+        shell: bash
         run: |
-          #git clone https://github.com/sm7125-mainline/linux.git --single-branch --branch ${{ env.KERNEL_BRANCH }} --depth 1 ./linux
+          set -euxo pipefail
+
+          # Kernel clone currently disabled.
+          # git clone https://github.com/sm7125-mainline/linux.git \
+          #   --single-branch \
+          #   --branch "${KERNEL_BRANCH}" \
+          #   --depth 1 \
+          #   ./linux
+
+          :
 
       - name: Choose any SM7125 device in pmbootstrap to build kernel
+        shell: bash
         run: |
-          cp xiaomi-miatoll.cfg ~/.config/pmbootstrap_v3.cfg
+          set -euxo pipefail
+          cp xiaomi-miatoll.cfg "$HOME/.config/pmbootstrap_v3.cfg"
 
       - name: Compile kernel with envkernel
+        shell: bash
         run: |
-          #cd linux
-          #shopt -s expand_aliases
-          #source ../pmbootstrap/helpers/envkernel.sh
-          #make defconfig sm7125.config
-          #make -j$(nproc)
-          #pmbootstrap build --envkernel linux-postmarketos-qcom-sm7125
+          set -euxo pipefail
+
+          # Kernel build currently disabled.
+          # cd linux
+          # shopt -s expand_aliases
+          # source ../pmbootstrap/helpers/envkernel.sh
+          # make defconfig sm7125.config
+          # make -j"$(nproc)"
+          # pmbootstrap build --envkernel linux-postmarketos-qcom-sm7125
+
+          :
 
       - name: Create artifact directory
+        shell: bash
         run: |
-          mkdir out
+          set -euxo pipefail
+          mkdir -p out
 
       - name: Build xiaomi-curtana
+        shell: bash
         run: |
-          cp xiaomi-miatoll.cfg ~/.config/pmbootstrap_v3.cfg
+          set -euxo pipefail
+
+          cp xiaomi-miatoll.cfg "$HOME/.config/pmbootstrap_v3.cfg"
+
           pmbootstrap build adbd-linux
           pmbootstrap config extra_packages adbd-linux
           pmbootstrap install --password 147147 --split
           pmbootstrap export
-          ls /tmp/postmarketOS-export/ -la
-          cp /tmp/postmarketOS-export/boot.img out/boot-xiaomi-tianma-miatoll.img
 
-          # for case without "--split", the resulting file is xiaomi.img
-          cp /tmp/postmarketOS-export/*miatoll*.img out/ || true
+          export_dir="/tmp/postmarketOS-export"
+          mkdir -p out
 
-          # for case with split, the result file is xiaomi-root.img
-          cp /tmp/postmarketOS-export/*miatoll-*.img out/ || true
+          echo "Export directory:"
+          ls -la "$export_dir"
 
-          #sed -i 's/tianma/huaxing/g' ~/.config/pmbootstrap_v3.cfg
-          #pmbootstrap export
-          #cp /tmp/postmarketOS-export/boot.img out/boot-xiaomi-huaxing-miatoll.img
-          #xz -T0 -9e -v out/xiaomi-miatoll*.img
-          echo -e "n\nn\ny\n" | pmbootstrap zap
+          echo "Broken export symlinks, if any:"
+          find -L "$export_dir" -maxdepth 1 -type l -printf '%p -> %l\n' || true
+
+          copy_if_exists() {
+            local src="$1"
+            local dst="$2"
+
+            if [ -e "$src" ]; then
+              cp -Lv "$src" "$dst"
+            elif [ -L "$src" ]; then
+              echo "Skipping broken symlink: $src -> $(readlink "$src")"
+            else
+              echo "Skipping missing file: $src"
+            fi
+          }
+
+          # Optional fastboot/Android boot images.
+          # These may be broken symlinks depending on the generated rootfs/kernel setup.
+          copy_if_exists "$export_dir/boot.img" "out/boot-xiaomi-tianma-miatoll.img"
+          copy_if_exists "$export_dir/vendor_boot.img" "out/vendor_boot-xiaomi-tianma-miatoll.img"
+          copy_if_exists "$export_dir/dtbo.img" "out/dtbo-xiaomi-tianma-miatoll.img"
+          copy_if_exists "$export_dir/lk2nd.img" "out/lk2nd-xiaomi-tianma-miatoll.img"
+
+          # Split/non-split pmOS images.
+          shopt -s nullglob
+          for f in "$export_dir"/xiaomi-miatoll*.img; do
+            if [ -e "$f" ]; then
+              cp -Lv "$f" out/
+            elif [ -L "$f" ]; then
+              echo "Skipping broken symlink: $f -> $(readlink "$f")"
+            fi
+          done
+          shopt -u nullglob
+
+          # Recovery flashable zip, if present.
+          copy_if_exists "$export_dir/pmos-xiaomi-miatoll.zip" "out/pmos-xiaomi-miatoll.zip"
+
+          echo "Final artifacts:"
+          ls -lah out
+
+          pmbootstrap shutdown || true
+          printf "n\nn\ny\n" | pmbootstrap zap || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: xiaomi-curtana-${{ env.KERNEL_BRANCH }}
-          path: out/*-miatol*.img*
+          name: xiaomi-curtana-${{ env.SAFE_KERNEL_BRANCH }}
+          path: out/*
+          if-no-files-found: error
           retention-days: 7
